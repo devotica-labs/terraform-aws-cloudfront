@@ -95,8 +95,194 @@ make readme    # regenerate the terraform-docs block below
 ```
 
 <!-- BEGIN_TF_DOCS -->
-<!-- terraform-docs regenerates this block via `make readme` / CI. Inputs and
-     outputs are documented in variables.tf and outputs.tf. -->
+
+
+## Usage
+
+### Basic
+
+```hcl
+# ---------------------------------------------------------------------------
+# Provider block — CI-friendly skip flags + non-AWS-shaped placeholder creds.
+# ---------------------------------------------------------------------------
+provider "aws" {
+  region                      = "ap-south-1"
+  access_key                  = "not-a-real-aws-key"
+  secret_key                  = "not-a-real-aws-secret"
+  skip_credentials_validation = true
+  skip_metadata_api_check     = true
+  skip_requesting_account_id  = true
+}
+
+# Uses local path during development.
+# Change to Registry source after first release:
+#   source  = "devotica-labs/cloudfront/aws"
+#   version = "~> 0.1"
+
+module "cloudfront" {
+  source = "../.."
+
+  # Distribution id composes to: dvtca-sandbox-web
+  namespace = "dvtca"
+  stage     = "sandbox"
+  name      = "web"
+
+  # A custom origin — e.g. a public ALB. CloudFront talks to it over HTTPS.
+  origin_type        = "custom"
+  origin_domain_name = "dvtca-sandbox-alb-123456789.ap-south-1.elb.amazonaws.com"
+
+  # Fintech defaults cover the rest: viewers are redirected to HTTPS,
+  # PriceClass_100, IPv6 on, and the CloudFront default certificate (no aliases).
+
+  tags = {
+    Environment = "sandbox"
+    Project     = "terraform-aws-cloudfront"
+    Owner       = "platform@devotica.com"
+    CostCenter  = "PLATFORM-OSS"
+    ManagedBy   = "Terraform"
+    Repo        = "https://github.com/devotica-labs/terraform-aws-cloudfront"
+  }
+}
+```
+
+### Complete
+
+```hcl
+# ---------------------------------------------------------------------------
+# Provider block — CI-friendly skip flags + non-AWS-shaped placeholder creds.
+# ---------------------------------------------------------------------------
+provider "aws" {
+  region                      = "ap-south-1"
+  access_key                  = "not-a-real-aws-key"
+  secret_key                  = "not-a-real-aws-secret"
+  skip_credentials_validation = true
+  skip_metadata_api_check     = true
+  skip_requesting_account_id  = true
+}
+
+# A private S3 static-site origin fronted by an Origin Access Control, served on
+# a custom domain with a real ACM certificate, protected by a WAFv2 Web ACL, and
+# writing access logs to a log bucket. The bucket stays fully private — only
+# CloudFront (via the OAC output below) can read it.
+module "cloudfront" {
+  source = "../.."
+
+  namespace = "dvtca"
+  stage     = "prod"
+  name      = "assets"
+
+  # Private S3 origin — the module creates the OAC and wires it to the origin.
+  origin_type        = "s3"
+  origin_domain_name = "dvtca-prod-assets.s3.ap-south-1.amazonaws.com"
+
+  # Serve on a custom domain. Aliases require a real ACM cert (us-east-1 for
+  # CloudFront); the hardened TLSv1.2_2021 floor applies once it is attached.
+  aliases                  = ["cdn.example.com"]
+  acm_certificate_arn      = "arn:aws:acm:us-east-1:111122223333:certificate/00000000-0000-0000-0000-000000000000"
+  minimum_protocol_version = "TLSv1.2_2021"
+
+  # index.html is the default root object for an S3 origin.
+  default_root_object = "index.html"
+  price_class         = "PriceClass_200"
+
+  # Attach the edge firewall (WAFv2 Web ACL, CLOUDFRONT scope).
+  web_acl_id = "arn:aws:wafv2:us-east-1:111122223333:global/webacl/dvtca-prod-edge/00000000-0000-0000-0000-000000000000"
+
+  # Only serve viewers in a set of countries.
+  geo_restriction_type      = "whitelist"
+  geo_restriction_locations = ["US", "CA", "GB", "IN"]
+
+  # Access logging to a dedicated log bucket.
+  logging_bucket      = "dvtca-prod-cloudfront-logs.s3.amazonaws.com"
+  log_prefix          = "assets/"
+  log_include_cookies = false
+
+  tags = {
+    Environment = "prod"
+    Project     = "terraform-aws-cloudfront"
+    Owner       = "platform@devotica.com"
+    CostCenter  = "PLATFORM-OSS"
+    ManagedBy   = "Terraform"
+    Repo        = "https://github.com/devotica-labs/terraform-aws-cloudfront"
+  }
+}
+```
+
+## Requirements
+
+| Name | Version |
+|------|---------|
+| <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) | >= 1.7.0, < 2.0.0 |
+| <a name="requirement_aws"></a> [aws](#requirement\_aws) | ~> 6.44 |
+## Providers
+
+| Name | Version |
+|------|---------|
+| <a name="provider_aws"></a> [aws](#provider\_aws) | ~> 6.44 |
+## Resources
+
+| Name | Type |
+|------|------|
+| [aws_cloudfront_distribution.this](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudfront_distribution) | resource |
+| [aws_cloudfront_origin_access_control.this](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudfront_origin_access_control) | resource |
+## Inputs
+
+| Name | Description | Type | Default | Required |
+|------|-------------|------|---------|:--------:|
+| <a name="input_origin_domain_name"></a> [origin\_domain\_name](#input\_origin\_domain\_name) | The origin's domain name. For origin\_type=custom, the ALB/API DNS name (e.g. my-alb-123.ap-south-1.elb.amazonaws.com). For origin\_type=s3, the bucket regional domain name (e.g. my-bucket.s3.ap-south-1.amazonaws.com). | `string` | n/a | yes |
+| <a name="input_acm_certificate_arn"></a> [acm\_certificate\_arn](#input\_acm\_certificate\_arn) | ARN of an ACM certificate in us-east-1 for the aliases. Null (default) uses the CloudFront default certificate (*.cloudfront.net only). Required when aliases are set. | `string` | `null` | no |
+| <a name="input_aliases"></a> [aliases](#input\_aliases) | Alternate domain names (CNAMEs) served by the distribution, e.g. ["cdn.example.com"]. Requires acm\_certificate\_arn — the CloudFront default certificate only serves *.cloudfront.net. | `list(string)` | `[]` | no |
+| <a name="input_allowed_methods"></a> [allowed\_methods](#input\_allowed\_methods) | HTTP methods CloudFront processes and forwards to the origin on the default behavior. | `list(string)` | <pre>[<br/>  "GET",<br/>  "HEAD",<br/>  "OPTIONS"<br/>]</pre> | no |
+| <a name="input_attributes"></a> [attributes](#input\_attributes) | Additional attributes appended to the id (e.g. ["workers"]). | `list(string)` | `[]` | no |
+| <a name="input_cache_policy_id"></a> [cache\_policy\_id](#input\_cache\_policy\_id) | Managed or custom cache policy ID for the default behavior. Defaults to the AWS managed CachingOptimized policy. | `string` | `"658327ea-f89d-4fab-a63d-7e88639e58f6"` | no |
+| <a name="input_cached_methods"></a> [cached\_methods](#input\_cached\_methods) | HTTP methods for which CloudFront caches responses on the default behavior. | `list(string)` | <pre>[<br/>  "GET",<br/>  "HEAD"<br/>]</pre> | no |
+| <a name="input_comment"></a> [comment](#input\_comment) | Comment describing the distribution (shown in the console). | `string` | `null` | no |
+| <a name="input_compress"></a> [compress](#input\_compress) | Automatically compress objects for viewers that support it. | `bool` | `true` | no |
+| <a name="input_custom_headers"></a> [custom\_headers](#input\_custom\_headers) | Custom headers CloudFront adds to every origin request — e.g. a shared secret an ALB checks to ensure traffic arrived via CloudFront. | <pre>list(object({<br/>    name  = string<br/>    value = string<br/>  }))</pre> | `[]` | no |
+| <a name="input_default_root_object"></a> [default\_root\_object](#input\_default\_root\_object) | Object CloudFront returns for a request to the root URL (e.g. "index.html"). Null defaults to "index.html" for origin\_type=s3 and to none for custom origins. | `string` | `null` | no |
+| <a name="input_delimiter"></a> [delimiter](#input\_delimiter) | Delimiter joining the id segments. | `string` | `"-"` | no |
+| <a name="input_distribution_enabled"></a> [distribution\_enabled](#input\_distribution\_enabled) | Whether the distribution accepts and serves end-user requests. | `bool` | `true` | no |
+| <a name="input_enabled"></a> [enabled](#input\_enabled) | Set to false to make this module a no-op (create nothing). | `bool` | `true` | no |
+| <a name="input_environment"></a> [environment](#input\_environment) | Environment segment (e.g. a short region code). | `string` | `null` | no |
+| <a name="input_geo_restriction_locations"></a> [geo\_restriction\_locations](#input\_geo\_restriction\_locations) | ISO 3166-1-alpha-2 country codes for the whitelist/blacklist. Ignored when geo\_restriction\_type=none. | `list(string)` | `[]` | no |
+| <a name="input_geo_restriction_type"></a> [geo\_restriction\_type](#input\_geo\_restriction\_type) | Geo restriction mode: none, whitelist, or blacklist. | `string` | `"none"` | no |
+| <a name="input_http_version"></a> [http\_version](#input\_http\_version) | Maximum HTTP version viewers may negotiate. | `string` | `"http2and3"` | no |
+| <a name="input_id_length_limit"></a> [id\_length\_limit](#input\_id\_length\_limit) | Truncate the composed id to at most this many characters. 0 means no limit. | `number` | `0` | no |
+| <a name="input_is_ipv6_enabled"></a> [is\_ipv6\_enabled](#input\_is\_ipv6\_enabled) | Enable IPv6 for the distribution. | `bool` | `true` | no |
+| <a name="input_label_order"></a> [label\_order](#input\_label\_order) | Order of the label segments used to build the id. Allowed keys: namespace, environment, stage, name, attributes. | `list(string)` | <pre>[<br/>  "namespace",<br/>  "environment",<br/>  "stage",<br/>  "name",<br/>  "attributes"<br/>]</pre> | no |
+| <a name="input_label_value_case"></a> [label\_value\_case](#input\_label\_value\_case) | Case applied to the composed id: lower, upper, or none. | `string` | `"lower"` | no |
+| <a name="input_log_include_cookies"></a> [log\_include\_cookies](#input\_log\_include\_cookies) | Include cookies in access logs. | `bool` | `false` | no |
+| <a name="input_log_prefix"></a> [log\_prefix](#input\_log\_prefix) | Key prefix for access-log objects in logging\_bucket. | `string` | `""` | no |
+| <a name="input_logging_bucket"></a> [logging\_bucket](#input\_logging\_bucket) | S3 bucket domain name for access logs (e.g. my-logs.s3.amazonaws.com). Null (default) disables access logging. | `string` | `null` | no |
+| <a name="input_minimum_protocol_version"></a> [minimum\_protocol\_version](#input\_minimum\_protocol\_version) | Minimum TLS version viewers may use. Applies only with a custom ACM certificate; the CloudFront default certificate forces TLSv1. Fintech default TLSv1.2\_2021. | `string` | `"TLSv1.2_2021"` | no |
+| <a name="input_name"></a> [name](#input\_name) | Solution / base name (e.g. "app"). | `string` | `null` | no |
+| <a name="input_namespace"></a> [namespace](#input\_namespace) | Namespace / org prefix (e.g. "dvtca"). | `string` | `null` | no |
+| <a name="input_origin_http_port"></a> [origin\_http\_port](#input\_origin\_http\_port) | HTTP port CloudFront uses to reach a custom origin. | `number` | `80` | no |
+| <a name="input_origin_https_port"></a> [origin\_https\_port](#input\_origin\_https\_port) | HTTPS port CloudFront uses to reach a custom origin. | `number` | `443` | no |
+| <a name="input_origin_keepalive_timeout"></a> [origin\_keepalive\_timeout](#input\_origin\_keepalive\_timeout) | Keep-alive timeout (seconds) for connections to a custom origin. | `number` | `5` | no |
+| <a name="input_origin_path"></a> [origin\_path](#input\_origin\_path) | Optional path CloudFront appends to origin requests (e.g. "/static"). Empty string means the origin root. | `string` | `""` | no |
+| <a name="input_origin_protocol_policy"></a> [origin\_protocol\_policy](#input\_origin\_protocol\_policy) | How CloudFront connects to a custom origin: https-only (recommended), http-only, or match-viewer. | `string` | `"https-only"` | no |
+| <a name="input_origin_read_timeout"></a> [origin\_read\_timeout](#input\_origin\_read\_timeout) | Read (response) timeout (seconds) for a custom origin. | `number` | `30` | no |
+| <a name="input_origin_request_policy_id"></a> [origin\_request\_policy\_id](#input\_origin\_request\_policy\_id) | Optional origin request policy ID for the default behavior. | `string` | `null` | no |
+| <a name="input_origin_ssl_protocols"></a> [origin\_ssl\_protocols](#input\_origin\_ssl\_protocols) | SSL/TLS protocols CloudFront uses when connecting to a custom origin over HTTPS. | `list(string)` | <pre>[<br/>  "TLSv1.2"<br/>]</pre> | no |
+| <a name="input_origin_type"></a> [origin\_type](#input\_origin\_type) | Origin kind: "custom" (an HTTP origin such as an ALB or API domain) or "s3" (a private S3 bucket fronted by an Origin Access Control). | `string` | `"custom"` | no |
+| <a name="input_price_class"></a> [price\_class](#input\_price\_class) | Edge-location price class. Fintech default PriceClass\_100 (North America + Europe). | `string` | `"PriceClass_100"` | no |
+| <a name="input_regex_replace_chars"></a> [regex\_replace\_chars](#input\_regex\_replace\_chars) | Regex (in /.../ form) of characters stripped from each id segment. | `string` | `"/[^-a-zA-Z0-9]/"` | no |
+| <a name="input_response_headers_policy_id"></a> [response\_headers\_policy\_id](#input\_response\_headers\_policy\_id) | Optional response headers policy ID for the default behavior (e.g. a security-headers policy). | `string` | `null` | no |
+| <a name="input_retain_on_delete"></a> [retain\_on\_delete](#input\_retain\_on\_delete) | Disable rather than delete the distribution on destroy. Fintech default false so teardown is clean. | `bool` | `false` | no |
+| <a name="input_stage"></a> [stage](#input\_stage) | Stage / account segment (e.g. "prod"). | `string` | `null` | no |
+| <a name="input_tags"></a> [tags](#input\_tags) | Additional tags merged onto every taggable resource. | `map(string)` | `{}` | no |
+| <a name="input_viewer_protocol_policy"></a> [viewer\_protocol\_policy](#input\_viewer\_protocol\_policy) | Protocol policy for viewers on the default cache behavior. Fintech default redirect-to-https. | `string` | `"redirect-to-https"` | no |
+| <a name="input_web_acl_id"></a> [web\_acl\_id](#input\_web\_acl\_id) | ARN of a WAFv2 Web ACL (CLOUDFRONT scope) to associate. Null (default) attaches no firewall — pass the ARN from terraform-aws-wafv2. | `string` | `null` | no |
+## Outputs
+
+| Name | Description |
+|------|-------------|
+| <a name="output_distribution_arn"></a> [distribution\_arn](#output\_distribution\_arn) | The ARN of the CloudFront distribution. |
+| <a name="output_distribution_id"></a> [distribution\_id](#output\_distribution\_id) | The identifier of the CloudFront distribution. |
+| <a name="output_domain_name"></a> [domain\_name](#output\_domain\_name) | The distribution domain name (e.g. d111111abcdef8.cloudfront.net) — the DNS target for your alias records. |
+| <a name="output_hosted_zone_id"></a> [hosted\_zone\_id](#output\_hosted\_zone\_id) | The CloudFront Route 53 zone ID, used when creating an alias (A/AAAA) record pointing at the distribution. |
+| <a name="output_oac_id"></a> [oac\_id](#output\_oac\_id) | The Origin Access Control ID (null unless origin\_type=s3) — attach it in the bucket policy's SourceArn condition. |
 <!-- END_TF_DOCS -->
 
 ## License
